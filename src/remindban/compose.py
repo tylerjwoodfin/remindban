@@ -64,8 +64,7 @@ def preview_message(state: ComposerState, *, today: date | None = None, intake: 
 
     lines = [
         f"Bucket     {intake}",
-        f"Due        {draft.due.strftime('%A, %d %b %Y')}",
-        f"Date label {draft.date_label}",
+        f"Due        {draft.due.strftime('%A, %d %b %Y')} at 11:59pm",
         f"Repeat     {draft.repeat.describe()}",
     ]
     if draft.due < anchor:

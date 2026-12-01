@@ -1,21 +1,25 @@
 """Vikunja adapter.
 
 Speaks API v2. A root that still ends in ``/api/v1`` is normalized before it
-gets here. Filter buckets cannot express "a label contains a date on or before
-today" without giving up manual columns, so this adapter reports that derived
-buckets are unsupported.
+gets here. Filter buckets cannot express "due on or before today" without
+giving up manual columns, so this adapter reports that derived buckets are
+unsupported.
 """
 
 from __future__ import annotations
 
+import os
 import re
 from datetime import date, datetime, time
+from pathlib import Path
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo
 
 import requests
 
 from remindban.buckets import BucketCatalog, BucketRole
 from remindban.config import VikunjaSettings
+from remindban.details import CardDetails, parse_description, render_description
 from remindban.errors import KanbanError
 from remindban.models import BackendCapabilities, Card, ReminderDraft
 
@@ -24,7 +28,7 @@ _CAPABILITIES = BackendCapabilities(
     reason=(
         "Vikunja filter buckets are a fixed set of filters, and turning them on "
         "replaces manual columns. They cannot keep Backlog, In Progress, and Done "
-        "while filling Today from labels whose date is today or earlier."
+        "while filling Today from due dates on or before today."
     ),
 )
 _IDENTIFIER = re.compile(r"[^A-Z0-9]+")
@@ -188,17 +192,27 @@ class VikunjaBackend:
         self.ensure_layout()
         assert self.project_id is not None
         repeat_after, repeat_mode = draft.repeat.to_vikunja()
+        payload: dict[str, Any] = {
+            "title": draft.title.strip(),
+            "description": render_description(
+                draft.notes,
+                CardDetails(
+                    email=draft.email,
+                    command=draft.command,
+                    delete_after=draft.delete_after,
+                    managed_repeat=draft.repeat if draft.repeat.remindban_managed else None,
+                ),
+            ),
+            "repeat_after": repeat_after,
+            "repeat_mode": repeat_mode,
+            "bucket_id": self._bucket_id(self.catalog.intake.title),
+        }
+        if draft.due is not None:
+            payload["due_date"] = due_to_api(draft.due)
         created = self.client.request(
             "POST",
             f"/projects/{self.project_id}/tasks",
-            json={
-                "title": draft.title.strip(),
-                "description": draft.notes,
-                "due_date": due_to_api(draft.due),
-                "repeat_after": repeat_after,
-                "repeat_mode": repeat_mode,
-                "bucket_id": self._bucket_id(self.catalog.intake.title),
-            },
+            json=payload,
         )
         task_id = str(created["id"])
         try:
@@ -208,7 +222,9 @@ class VikunjaBackend:
             raise KanbanError(
                 f"Created {identifier}, but could not file it in {self.catalog.intake.title}: {exc}"
             ) from exc
-        labels = _unique_labels((draft.date_label, *draft.labels))
+        labels = _unique_labels(draft.labels)
+        if draft.due is not None:
+            labels = tuple(label for label in labels if not _is_date_label(label))
         try:
             for label in labels:
                 self.client.request(
@@ -219,7 +235,7 @@ class VikunjaBackend:
         except KanbanError as exc:
             identifier = created.get("identifier") or task_id
             raise KanbanError(
-                f"Created {identifier}, but could not add its date label: {exc}"
+                f"Created {identifier}, but could not add its labels: {exc}"
             ) from exc
         created["labels"] = [{"title": label} for label in labels]
         created["buckets"] = [{"title": self.catalog.intake.title}]
@@ -244,6 +260,23 @@ class VikunjaBackend:
             json={"task_id": int(card_id)},
         )
 
+    def delete_card(self, card_id: str) -> None:
+        self.client.request("DELETE", f"/tasks/{card_id}")
+
+    def reschedule(self, card_id: str, due: date, bucket: str) -> None:
+        """Leave Done before clearing it, then set the next due date.
+
+        A card sitting in the done bucket is marked done again by Vikunja, so
+        the move happens first.
+        """
+
+        self.move_card(card_id, bucket)
+        self.client.request(
+            "PATCH",
+            f"/tasks/{card_id}",
+            json={"done": False, "due_date": due_to_api(due)},
+        )
+
     def update_labels(self, card: Card, labels: tuple[str, ...]) -> None:
         self.ensure_layout()
         desired = _unique_labels(labels)
@@ -254,7 +287,7 @@ class VikunjaBackend:
         }
         desired_keys = {label.casefold() for label in desired}
         for title, label_id in current.items():
-            # Only the managed YYYY-MM-DD label is replaced. Other labels stay.
+            # Only a bare YYYY-MM-DD label is removed. Other labels stay.
             if _is_date_label(title) and title not in desired_keys:
                 self.client.request("DELETE", f"/tasks/{card.id}/labels/{label_id}")
         for label in desired:
@@ -276,11 +309,12 @@ class VikunjaBackend:
                 labels.append(str(label["title"]))
         task_id = task.get("id")
         url = f"{self.base_url}/tasks/{task_id}" if self.base_url and task_id is not None else ""
+        details = parse_description(str(task.get("description") or ""))
         return Card(
             id=str(task_id),
             identifier=str(task.get("identifier") or task_id or ""),
             title=str(task.get("title") or ""),
-            notes=str(task.get("description") or ""),
+            notes=details.notes,
             due=date_from_api(task.get("due_date")),
             labels=tuple(labels),
             bucket=bucket,
@@ -288,6 +322,10 @@ class VikunjaBackend:
             repeat_after=int(task.get("repeat_after") or 0),
             repeat_mode=int(task.get("repeat_mode") or 0),
             url=url,
+            email=details.email,
+            command=details.command,
+            delete_after=details.delete_after,
+            managed_repeat=details.managed_repeat,
         )
 
     def _find_project(self) -> dict[str, Any] | None:
@@ -393,11 +431,33 @@ def project_identifier(title: str) -> str:
     return (compact or "REMINDBAN")[:10]
 
 
-def due_to_api(value: date) -> str:
-    """Noon local time, so the calendar day survives timezone conversion."""
+def local_zone():
+    """The machine's timezone, including the offset that date actually uses.
 
-    local = datetime.now().astimezone().tzinfo
-    return datetime.combine(value, time(12, 0), tzinfo=local).isoformat(timespec="seconds")
+    ``datetime.now().astimezone().tzinfo`` is a fixed offset for today. Attaching
+    that offset to a date in the other half of the year makes Vikunja store a
+    different clock time. The zone from ``TZ`` or ``/etc/localtime`` keeps
+    11:59pm on the calendar day.
+    """
+
+    name = os.environ.get("TZ")
+    if not name:
+        path = Path("/etc/localtime").resolve()
+        parts = path.parts
+        if "zoneinfo" in parts:
+            name = "/".join(parts[parts.index("zoneinfo") + 1 :])
+    if name:
+        try:
+            return ZoneInfo(name)
+        except Exception:
+            pass
+    return datetime.now().astimezone().tzinfo
+
+
+def due_to_api(value: date) -> str:
+    """11:59pm local time on that calendar day."""
+
+    return datetime.combine(value, time(23, 59), tzinfo=local_zone()).isoformat(timespec="seconds")
 
 
 def date_from_api(value: Any) -> date | None:
@@ -409,7 +469,7 @@ def date_from_api(value: Any) -> date | None:
         return None
     if parsed.tzinfo is None:
         return parsed.date()
-    return parsed.astimezone().date()
+    return parsed.astimezone(local_zone()).date()
 
 
 def _unique_labels(labels: tuple[str, ...] | list[str]) -> tuple[str, ...]:

@@ -95,6 +95,14 @@ class MemoryApi:
             task_id = _ids(path)[0]
             rows = [self._by_id(self.labels, label_id) for label_id in self.task_labels.get(task_id, [])]
             return self._page(rows, params)
+        if path.startswith("/tasks/") and method == "DELETE" and "/labels" not in path:
+            task_id = _ids(path)[0]
+            self.tasks = [task for task in self.tasks if task["id"] != task_id]
+            return None
+        if path.startswith("/tasks/") and method == "PATCH" and "/labels" not in path:
+            task = self._by_id(self.tasks, _ids(path)[0])
+            task.update(json or {})
+            return task
         if "/labels/" in path and method == "DELETE":
             task_id, label_id = _ids(path)
             self.task_labels[task_id] = [
@@ -139,9 +147,15 @@ def backend(api: MemoryApi | None = None) -> tuple[VikunjaBackend, MemoryApi]:
 
 
 def test_identifier_and_due_date_helpers():
+    from datetime import datetime
+
     assert project_identifier("Remindban") == "REMINDBAN"
     assert date_from_api("0001-01-01T00:00:00Z") is None
-    assert date_from_api(due_to_api(date(2026, 10, 12))) == date(2026, 10, 12)
+    for day in (date(2026, 1, 15), date(2026, 7, 15), date(2026, 11, 2)):
+        stamped = due_to_api(day)
+        assert date_from_api(stamped) == day
+        parsed = datetime.fromisoformat(stamped)
+        assert (parsed.hour, parsed.minute) == (23, 59)
 
 
 def test_ensure_layout_creates_project_and_manual_buckets():
@@ -179,7 +193,7 @@ def test_create_retries_without_a_taken_identifier_and_files_the_date_label():
         )
     )
     assert created.bucket == "Backlog"
-    assert created.labels == ("2026-10-12", "home")
+    assert created.labels == ("home",)
     assert created.identifier == "REMINDBAN-1"
     task = api.tasks[0]
     assert task["repeat_mode"] == 1
@@ -187,7 +201,30 @@ def test_create_retries_without_a_taken_identifier_and_files_the_date_label():
     assert task["description"] == "Sunday"
     assert task["bucket_id"] == api.buckets[0]["id"]
     assert api.projects[0].get("identifier") is None
-    assert [label["title"] for label in api.labels] == ["2026-10-12", "home"]
+    assert [label["title"] for label in api.labels] == ["home"]
+
+
+def test_undated_reminder_omits_the_due_date_and_keeps_mail_fields():
+    store = MemoryApi()
+    client, api = backend(store)
+    created = client.create_reminder(
+        ReminderDraft(
+            title="Someday",
+            due=None,
+            notes="when there is time",
+            email="person@example.com",
+            delete_after=True,
+        )
+    )
+    task = api.tasks[0]
+    assert "due_date" not in task
+    assert created.due is None
+    assert created.email == "person@example.com"
+    assert created.delete_after is True
+    assert created.notes == "when there is time"
+    assert created.labels == ()
+    client.delete_card(created.id)
+    assert api.tasks == []
 
 
 def test_date_label_updates_leave_other_labels_in_place():

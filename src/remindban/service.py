@@ -7,8 +7,9 @@ from datetime import date
 
 from remindban.config import AppConfig
 from remindban.kanban import KanbanBackend
+from remindban.migrate import card_key, draft_key, schedule_phrase
 from remindban.models import Card, ReminderDraft
-from remindban.sync import Move, Relabel, belongs_in_today, labels_for_due_date, plan_sync
+from remindban.sync import Delete, Move, Relabel, Reopen, due_for_today, plan_sync
 
 
 class Board:
@@ -25,29 +26,53 @@ class Board:
     def prepare(self) -> None:
         self.backend.ensure_layout()
 
-    def sync(self, today: date, *, dry_run: bool) -> list[Relabel | Move]:
+    def migrate(
+        self,
+        drafts: list[ReminderDraft],
+        *,
+        force: bool,
+        dry_run: bool,
+    ) -> tuple[int, int, list[str]]:
+        """Copy drafts onto the board. Matching cards are skipped unless forced."""
+
+        seen = set() if force else {card_key(card) for card in self.cards()}
+        lines: list[str] = []
+        created = 0
+        skipped = 0
+        for draft in drafts:
+            key = draft_key(draft)
+            phrase = schedule_phrase(draft)
+            if key in seen:
+                skipped += 1
+                lines.append(f"skip    {draft.title}  {phrase}")
+                continue
+            created += 1
+            seen.add(key)
+            if dry_run:
+                lines.append(f"create  {draft.title}  {phrase}")
+                continue
+            card = self.add(draft)
+            lines.append(f"created {card.identifier}  {draft.title}  {phrase}")
+        return created, skipped, lines
+
+    def sync(self, today: date, *, dry_run: bool) -> list[Relabel | Move | Delete | Reopen]:
         actions = plan_sync(self.cards(), self.config.buckets, today)
         if dry_run:
             return actions
         for action in actions:
             if isinstance(action, Relabel):
                 self.backend.update_labels(action.card, action.labels)
+            elif isinstance(action, Delete):
+                self.backend.delete_card(action.card.id)
+            elif isinstance(action, Reopen):
+                self.backend.reschedule(action.card.id, action.due, action.bucket)
             else:
                 self.backend.move_card(action.card.id, action.bucket)
         return actions
 
 
-def effective_labels(card: Card) -> tuple[str, ...]:
-    updated = labels_for_due_date(card)
-    return updated if updated is not None else card.labels
-
-
 def today_cards(cards: list[Card], today: date) -> list[Card]:
-    return [
-        card
-        for card in cards
-        if not card.done and belongs_in_today(effective_labels(card), today)
-    ]
+    return [card for card in cards if not card.done and due_for_today(card, today)]
 
 
 def describe_stored_repeat(repeat_after: int, repeat_mode: int) -> str:
@@ -76,8 +101,16 @@ def describe_stored_repeat(repeat_after: int, repeat_mode: int) -> str:
 
 def format_card_line(card: Card) -> str:
     due = card.due.isoformat() if card.due else "no due date"
-    repeat = describe_stored_repeat(card.repeat_after, card.repeat_mode)
+    if card.managed_repeat:
+        repeat = card.managed_repeat.describe()
+    else:
+        repeat = describe_stored_repeat(card.repeat_after, card.repeat_mode)
+    extras = []
+    if card.email:
+        extras.append(f"email {card.email}")
     suffix = f"  {repeat}" if repeat else ""
+    if extras:
+        suffix += "  " + ", ".join(extras)
     return f"  {card.identifier:<14} {card.title}  due {due}{suffix}"
 
 
@@ -104,14 +137,23 @@ def format_board(cards: list[Card], config: AppConfig) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def format_sync(actions: list[Relabel | Move], *, dry_run: bool) -> str:
+def format_sync(actions: list[Relabel | Move | Delete | Reopen], *, dry_run: bool) -> str:
     if not actions:
         return "Today is already up to date.\n"
     lines: list[str] = []
     for action in actions:
         if isinstance(action, Relabel):
-            verb = "Would update the date label on" if dry_run else "Updated the date label on"
+            verb = "Would remove the date label on" if dry_run else "Removed the date label on"
             lines.append(f"{verb} {action.card.identifier} ({action.card.title})")
+        elif isinstance(action, Delete):
+            verb = "Would delete" if dry_run else "Deleted"
+            lines.append(f"{verb} {action.card.identifier} ({action.card.title})")
+        elif isinstance(action, Reopen):
+            verb = "Would reopen" if dry_run else "Reopened"
+            lines.append(
+                f"{verb} {action.card.identifier} ({action.card.title}) "
+                f"due {action.due.isoformat()} in {action.bucket}"
+            )
         else:
             verb = "Would move" if dry_run else "Moved"
             lines.append(f"{verb} {action.card.identifier} ({action.card.title}) to {action.bucket}")

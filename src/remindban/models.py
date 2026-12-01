@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
 
+from dateutil.relativedelta import relativedelta
+
 
 class RepeatMode(Enum):
     """How a finished card schedules its next due date.
@@ -23,8 +25,8 @@ class RepeatMode(Enum):
 _UNIT_SECONDS = {
     "days": 86_400,
     "weeks": 7 * 86_400,
-    "years": 365 * 86_400,
 }
+_UNITS = {"days", "weeks", "months", "years"}
 
 
 @dataclass(frozen=True)
@@ -38,7 +40,7 @@ class RepeatSpec:
     def __post_init__(self) -> None:
         if self.every < 1:
             raise ValueError("Repeat interval must be at least 1.")
-        if self.unit not in _UNIT_SECONDS:
+        if self.unit not in _UNITS:
             raise ValueError(f"Unknown repeat unit {self.unit!r}.")
         if self.mode is RepeatMode.MONTHLY and (self.every != 1 or self.unit != "days"):
             raise ValueError("Monthly repeat uses the due date's day of the month.")
@@ -59,10 +61,27 @@ class RepeatSpec:
     def from_current_date(cls, every: int, unit: str) -> RepeatSpec:
         return cls(RepeatMode.FROM_CURRENT_DATE, every, unit)
 
-    def to_vikunja(self) -> tuple[int, int]:
-        """Return ``(repeat_after, repeat_mode)`` for Vikunja 2.6."""
+    @property
+    def remindban_managed(self) -> bool:
+        """True when Vikunja 2.6 cannot keep this repeat on a calendar.
 
-        if self.mode is RepeatMode.NONE:
+        Days and weeks map to ``repeat_after``. One month maps to monthly mode.
+        Several months, and any number of calendar years, are advanced by
+        ``remindban sync`` after the card is completed.
+        """
+
+        if self.mode is RepeatMode.NONE or self.mode is RepeatMode.MONTHLY:
+            return False
+        return self.unit in {"months", "years"}
+
+    def to_vikunja(self) -> tuple[int, int]:
+        """Return ``(repeat_after, repeat_mode)`` for Vikunja 2.6.
+
+        A RemindBan-managed repeat is stored as no Vikunja repeat. The schedule
+        lives beside the notes and ``remindban sync`` applies it.
+        """
+
+        if self.mode is RepeatMode.NONE or self.remindban_managed:
             return 0, 0
         if self.mode is RepeatMode.MONTHLY:
             return 0, 1
@@ -77,26 +96,48 @@ class RepeatSpec:
             return "Monthly, on this day of the month"
         count = f"{self.every} " if self.every != 1 else ""
         unit = self.unit if self.every != 1 else self.unit[:-1]
-        if self.mode is RepeatMode.FROM_CURRENT_DATE:
-            return f"Every {count}{unit} after you complete it"
         if self.unit == "years":
-            return f"Every {count}{unit} (stored as {self.every * 365} days)"
-        return f"Every {count}{unit}"
+            base = f"Every {count}{unit}, on this calendar day"
+        elif self.unit == "months":
+            base = f"Every {count}{unit}"
+        else:
+            base = f"Every {count}{unit}"
+        if self.mode is RepeatMode.FROM_CURRENT_DATE:
+            return f"{base} after you complete it"
+        return base
+
+    def advance(self, due: date, *, completed_on: date) -> date:
+        """Next calendar date after this RemindBan-managed repeat is completed."""
+
+        anchor = completed_on if self.mode is RepeatMode.FROM_CURRENT_DATE else due
+        if self.unit == "months":
+            return anchor + relativedelta(months=self.every)
+        if self.unit == "years":
+            return anchor + relativedelta(years=self.every)
+        raise ValueError(f"Vikunja already repeats every {self.every} {self.unit}.")
 
 
 @dataclass(frozen=True)
 class ReminderDraft:
-    """A reminder ready to become a backlog card."""
+    """A reminder ready to become a backlog card.
+
+    ``due`` is missing for a RemindMail ``later`` reminder. ``email``,
+    ``command``, and ``delete_after`` are kept when the board has no matching
+    field of its own.
+    """
 
     title: str
-    due: date
+    due: date | None
     repeat: RepeatSpec = field(default_factory=RepeatSpec.none)
     notes: str = ""
     labels: tuple[str, ...] = ()
+    email: str | None = None
+    command: str | None = None
+    delete_after: bool = False
 
     @property
-    def date_label(self) -> str:
-        return self.due.isoformat()
+    def date_label(self) -> str | None:
+        return self.due.isoformat() if self.due else None
 
 
 @dataclass(frozen=True)
@@ -114,6 +155,10 @@ class Card:
     repeat_after: int = 0
     repeat_mode: int = 0
     url: str = ""
+    email: str | None = None
+    command: str | None = None
+    delete_after: bool = False
+    managed_repeat: RepeatSpec | None = None
 
 
 @dataclass(frozen=True)

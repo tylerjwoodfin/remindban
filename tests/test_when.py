@@ -38,8 +38,16 @@ def test_repeat_modes_match_vikunja_fields():
     assert current.repeat.to_vikunja() == (3 * 86400, 2)
 
     yearly = parse_when("every year", today=TODAY)
-    assert yearly.repeat.to_vikunja() == (365 * 86400, 0)
-    assert "365 days" in yearly.warning
+    assert yearly.repeat.remindban_managed
+    assert yearly.repeat.to_vikunja() == (0, 0)
+    assert yearly.repeat.advance(TODAY, completed_on=TODAY) == date(2027, 10, 10)
+    assert "calendar day" in yearly.warning
+
+    months = parse_when("every 2 months", today=TODAY)
+    assert months.repeat.unit == "months"
+    assert months.repeat.every == 2
+    assert months.repeat.to_vikunja() == (0, 0)
+    assert months.repeat.advance(TODAY, completed_on=TODAY) == date(2026, 12, 10)
 
 
 def test_aliases_and_starts_on():
@@ -50,8 +58,6 @@ def test_aliases_and_starts_on():
 
 
 def test_unsupported_recurrence_is_explicit():
-    with pytest.raises(ParseError, match="every month"):
-        parse_when("every 2 months", today=TODAY)
     with pytest.raises(ParseError, match="cannot store"):
         parse_when("first tuesday of the month", today=TODAY)
     with pytest.raises(ParseError, match="from completion"):

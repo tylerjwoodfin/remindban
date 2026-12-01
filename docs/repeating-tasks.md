@@ -10,7 +10,9 @@ RemindBan stores that rule with the fields Vikunja 2.6 actually accepts on a tas
 | `1` | Monthly, on the due date's day of the month. `repeat_after` is ignored. |
 | `2` | Add `repeat_after` seconds to the completion date instead of the previous due date. |
 
-`repeat_after` is a number of seconds. A week is `604800`. A year is stored as `365` days (`31536000`). Vikunja has no calendar-year mode, so a yearly reminder can drift by a day after a leap year. The form says so.
+`repeat_after` is a number of seconds. A week is `604800`. Days and weeks use that field. One month uses mode `1`.
+
+Vikunja 2.6 has no calendar-year mode and no "every N months" mode. RemindBan stores those as a repeat of its own, in the card description, and leaves Vikunja's repeat fields at zero. `remindban sync` advances the due date after the card is marked done: from the previous due date, or from the completion date when the mode is "from completion." Missed intervals are skipped until the next date is today or later. The form says this when you pick a year or several months.
 
 ## Phrases
 
@@ -22,16 +24,18 @@ RemindBan stores that rule with the fields Vikunja 2.6 actually accepts on a tas
 | `every 2 weeks`, `biweekly` | today | mode `0`, 2 weeks |
 | `every 2 tuesdays` | the next Tuesday, including today | mode `0`, 2 weeks |
 | `every month`, `monthly` | today | mode `1` |
-| `every december 1` | the next December 1 | mode `0`, 365 days |
-| `every year` | today | mode `0`, 365 days |
+| `every 2 months` | today | RemindBan calendar months; Vikunja repeat stays off |
+| `every december 1` | the next December 1 | RemindBan calendar year |
+| `every year` | today | RemindBan calendar year |
 | `every 2 weeks from completion` | today | mode `2`, 2 weeks |
 
 The form can override the phrase: match it, do not repeat, an interval, monthly, or from the day you complete it. `--starts-on 2026-11-02` keeps the repeat and changes the first due date.
 
 These are rejected, with a message that says what to use instead:
 
-- `every 2 months`, because monthly mode is always one month
 - `first tuesday of the month` and the other "nth weekday" rules, which Vikunja 2.6 cannot store
 - `tomorrow from completion`, because that mode needs an interval
 
-Marking the card done is what makes Vikunja schedule the next copy. On the following sync, RemindBan replaces the old date label with the new due date. If that date is still in the future and the card is sitting in Today, sync moves it back to Backlog. In Progress and Done are left where they are.
+Marking the card done is what makes Vikunja schedule the next copy for a day, week, or monthly rule. The next due date is 11:59pm on that day. If that date is still in the future and the card is sitting in Today, sync moves it back to Backlog.
+
+A multi-month or yearly card is not repeated by Vikunja. Sync does that itself: it clears done, writes the next calendar date, and moves the card to Backlog or Today. In Progress is left where it is. Any other finished card stays on the board.

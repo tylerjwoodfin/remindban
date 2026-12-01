@@ -6,10 +6,10 @@ RemindBan is a terminal client. It does not keep its own reminder database. The 
 form or flags
     -> ReminderDraft
     -> KanbanBackend.create_reminder
-    -> backlog card, due date, YYYY-MM-DD label
+    -> backlog card, due date at 11:59pm
 
 remindban sync
-    -> plan from labels and due dates
+    -> plan from due dates
     -> move between Backlog and Today
 ```
 
@@ -17,7 +17,7 @@ remindban sync
 
 `KanbanBackend` is the whole vendor surface: make sure the project and buckets exist, create a card, list cards, move a card, and update labels. `open_backend` picks the class from `kanban.provider`. v1 has one branch, `vikunja`.
 
-Each backend reports whether it can show a derived bucket itself. Vikunja's answer is no. Its filter buckets are a fixed set of filters, and enabling them replaces manual columns, so they cannot keep Backlog, In Progress, and Done while filling Today from "a label contains a date on or before today." `remindban sync` is the fallback. A later backend that can derive the column should say so; sync and `install-sync` then leave the board alone.
+Each backend reports whether it can show a derived bucket itself. Vikunja's answer is no. Its filter buckets are a fixed set of filters, and enabling them replaces manual columns, so they cannot keep Backlog, In Progress, and Done while filling Today from "due on or before today." `remindban sync` is the fallback. A later backend that can derive the column should say so; sync and `install-sync` then leave the board alone.
 
 ## Buckets
 
@@ -26,9 +26,9 @@ A `BucketCatalog` is an ordered list of `BucketSpec` values. Each spec has a sta
 | Role | v1 title | Sync |
 | --- | --- | --- |
 | intake | Backlog | New cards land here. Future-dated cards in Today are sent back here. |
-| derived | Today | Cards whose date label is today or earlier, unless they are sticky. |
+| derived | Today | Cards whose due date is today or earlier, unless they are sticky. |
 | active | In Progress | Never moved by sync. |
-| done | Done | Never moved by sync. Vikunja's done bucket marks a card done. |
+| done | Done | Not moved for an ordinary date change, and not deleted. A finished RemindBan-managed repeat is moved out of Done and reopened on its next date. Vikunja's done bucket marks a card done. |
 
 v1 does not read custom buckets from the config file. `parse_bucket_specs` is the loader a later release can call. Sync already takes a catalog, so it does not assume the four titles except through that catalog.
 
@@ -36,11 +36,11 @@ v1 does not read custom buckets from the config file. `parse_bucket_specs` is th
 
 The composer parses a phrase into a due date and a `RepeatSpec`. Saving writes:
 
-- `due_date` at noon in the local timezone, so the calendar day does not flip
-- a label whose entire title is `YYYY-MM-DD`
-- Vikunja `repeat_after` and `repeat_mode` when the reminder repeats
+- `due_date` at 11:59pm in the local timezone
+- Vikunja `repeat_after` and `repeat_mode` when the reminder repeats in days, weeks, or one month
+- a `<!-- remindban -->` block at the end of the description when the card has an email, a shell command, `delete_after`, or a multi-month or yearly repeat. The notes stay above that block. RemindBan does not run the command.
 
-Sync treats a bare ISO-date label as RemindBan's own. It rewrites that label when the due date changes, which is what Vikunja does after a repeating card is completed. Any other label is left in place. A label still counts for Today if an ISO date appears anywhere in its title.
+A card with a due date does not get a bare `YYYY-MM-DD` label. Sync removes one if it is already there, and leaves every other label in place. A card with no due date can still match Today when a label contains an ISO date on or before today.
 
 ## Scheduling
 

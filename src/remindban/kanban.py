@@ -6,6 +6,7 @@ adapter in v1. A new tool is a new class plus a branch in ``open_backend``.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Protocol
 
 from remindban.config import AppConfig
@@ -33,6 +34,12 @@ class KanbanBackend(Protocol):
 
     def update_labels(self, card: Card, labels: tuple[str, ...]) -> None:
         """Replace the card's labels with ``labels``."""
+
+    def delete_card(self, card_id: str) -> None:
+        """Remove a card from the board."""
+
+    def reschedule(self, card_id: str, due: date, bucket: str) -> None:
+        """Clear done, set a new due date, and move the card to ``bucket``."""
 
 
 def open_backend(config: AppConfig) -> KanbanBackend:

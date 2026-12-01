@@ -1,8 +1,8 @@
 """Terminal entrypoint.
 
 Flags match RemindMail closely (``--title``, ``--when``, ``--edit``, ``--save``).
-Subcommands cover the board: ``list``, ``sync``, ``today``, ``init``, and
-``install-sync``.
+Subcommands cover the board: ``list``, ``sync``, ``today``, ``init``,
+``install-sync``, and ``migrate``.
 """
 
 from __future__ import annotations
@@ -21,11 +21,11 @@ from remindban.compose import ComposerState, resolve_composer
 from remindban.config import ensure_config_file, load_config, resolve_config_path
 from remindban.errors import ConfigError, ParseError, RemindBanError
 from remindban.kanban import open_backend
+from remindban.migrate import default_remindmail_path, migrate_file
 from remindban.models import BackendCapabilities
 from remindban.schedule import install_cron, install_systemd
 from remindban.service import (
     Board,
-    effective_labels,
     format_board,
     format_card_line,
     format_saved,
@@ -35,7 +35,7 @@ from remindban.service import (
 from remindban.tui import run_composer
 from remindban.when import ParsedWhen, apply_starts_on
 
-COMMANDS = ("add", "edit", "list", "sync", "today", "find", "init", "install-sync")
+COMMANDS = ("add", "edit", "list", "sync", "today", "find", "init", "install-sync", "migrate")
 
 
 def execute(argv: list[str] | None = None) -> int:
@@ -79,12 +79,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--edit", action="store_true", help="open the config file")
     parser.add_argument("--list", action="store_true", help="list cards by bucket")
     parser.add_argument("--sync", action="store_true", help="move due cards into Today")
-    parser.add_argument("--today", action="store_true", help="show cards whose date label is due")
+    parser.add_argument("--today", action="store_true", help="show cards due today or earlier")
     parser.add_argument("--find", help="search titles, notes, labels, and dates")
     parser.add_argument("--init", action="store_true", help="create the Remindban project and buckets")
     parser.add_argument("--install-sync", action="store_true", help="schedule sync at sync.time")
     parser.add_argument("--systemd", action="store_true", help="install a systemd user timer")
-    parser.add_argument("--dry-run", action="store_true", help="with sync, print moves without writing")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="with sync or migrate, print the plan without writing",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="with migrate, copy reminders even when a matching card already exists",
+    )
     parser.add_argument("--file", help="path to the config file")
     parser.add_argument("--debug", action="store_true", help="show unexpected tracebacks")
     parser.add_argument("--version", action="version", version=f"remindban {__version__}")
@@ -122,6 +131,9 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
     if command == "install-sync":
         _install(config, board.backend.capabilities(), systemd=args.systemd)
+        return 0
+    if command == "migrate":
+        _migrate(args, board)
         return 0
     raise ParseError(f"Unknown command {command!r}. Try: {', '.join(COMMANDS)}.")
 
@@ -185,6 +197,26 @@ def _with_start(draft, starts_on: str | None):
     return replace(draft, due=parsed.due)
 
 
+def _migrate(args: argparse.Namespace, board: Board) -> None:
+    if args.rest:
+        path = Path(args.rest[0]).expanduser()
+    else:
+        path = default_remindmail_path()
+    if path is None:
+        raise ParseError(
+            "Pass the RemindMail YAML path, or set remindmail.path.file in Cabinet. "
+            "Example: remindban migrate ~/notes/remindmail.yml"
+        )
+    if not path.is_file():
+        raise ParseError(f"No RemindMail file at {path}.")
+    drafts = migrate_file(path)
+    created, skipped, lines = board.migrate(drafts, force=args.force, dry_run=args.dry_run)
+    verb = "Would create" if args.dry_run else "Created"
+    print(f"{verb} {created} from {path}. Skipped {skipped} already on the board.")
+    for line in lines:
+        print(line)
+
+
 def _edit(path: Path) -> None:
     created = ensure_config_file(path)
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "nano"
@@ -229,7 +261,7 @@ def _install(config, capabilities: BackendCapabilities, *, systemd: bool) -> Non
 def _print_today(board: Board, today: date) -> None:
     rows = today_cards(board.cards(), today)
     derived = board.config.buckets.derived.title
-    print(f"{derived} from date labels on or before {today.isoformat()}")
+    print(f"{derived} from due dates on or before {today.isoformat()}")
     if not rows:
         print("  (nothing)")
         return
@@ -251,7 +283,9 @@ def _print_find(board: Board, query: str) -> None:
                 card.identifier,
                 card.bucket,
                 card.due.isoformat() if card.due else "",
-                *effective_labels(card),
+                card.email or "",
+                card.command or "",
+                *card.labels,
             ]
         ).casefold()
         if needle in haystack:

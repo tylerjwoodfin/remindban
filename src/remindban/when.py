@@ -187,16 +187,11 @@ def _parse_body(text: str, today: date, original: str) -> ParsedWhen:
         count = int(every_named.group(1) or "1")
         month = _MONTHS[every_named.group(2)]
         day = int(every_named.group(3))
-        if count != 1:
-            raise ParseError(
-                "Vikunja's monthly mode repeats every month, not every "
-                f"{count} months. Use 'every {count * 4} weeks' or 'every year'."
-            )
         due = _next_month_day(today, month, day)
         return ParsedWhen(
             due,
-            RepeatSpec.interval(1, "years"),
-            warning="Vikunja stores a yearly repeat as 365 days, so a leap year can shift the next date.",
+            RepeatSpec.interval(count, "years"),
+            warning=_CALENDAR_REPEAT,
         )
 
     every_dow = re.fullmatch(
@@ -239,26 +234,19 @@ def _parse_body(text: str, today: date, original: str) -> ParsedWhen:
     )
 
 
+_CALENDAR_REPEAT = (
+    "RemindBan keeps this on the calendar day. "
+    "Vikunja has no multi-month or yearly mode, so sync advances it after you complete the card."
+)
+
+
 def _every(today: date, count: int, unit: str) -> ParsedWhen:
-    if unit == "months":
-        if count != 1:
-            raise ParseError(
-                f"Vikunja cannot repeat every {count} months. "
-                "Use 'every month' for the same day each month, or an interval in weeks."
-            )
+    if unit == "months" and count == 1:
         return ParsedWhen(today, RepeatSpec.monthly())
-    if unit == "years" and count != 1:
-        return ParsedWhen(
-            today,
-            RepeatSpec.interval(count, "years"),
-            warning="Vikunja stores a yearly repeat as 365 days, so a leap year can shift the next date.",
-        )
+    if unit == "months":
+        return ParsedWhen(today, RepeatSpec.interval(count, "months"), warning=_CALENDAR_REPEAT)
     if unit == "years":
-        return ParsedWhen(
-            today,
-            RepeatSpec.interval(1, "years"),
-            warning="Vikunja stores a yearly repeat as 365 days, so a leap year can shift the next date.",
-        )
+        return ParsedWhen(today, RepeatSpec.interval(count, "years"), warning=_CALENDAR_REPEAT)
     return ParsedWhen(today, RepeatSpec.interval(count, unit))
 
 

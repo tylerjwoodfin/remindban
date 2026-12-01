@@ -2,7 +2,7 @@
 
 v1 always uses four buckets. The types below are the extension point: a later
 release can load a catalog from config without changing sync or the kanban
-adapters. ``Today`` is derived from date labels, not typed by hand.
+adapters. ``Today`` is derived from the due date, not typed by hand.
 """
 
 from __future__ import annotations

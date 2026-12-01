@@ -33,7 +33,7 @@ class FakeBackend:
             title=draft.title,
             notes=draft.notes,
             due=draft.due,
-            labels=(draft.date_label, *draft.labels),
+            labels=tuple(draft.labels),
             bucket="Backlog",
             done=False,
             repeat_after=draft.repeat.to_vikunja()[0],
@@ -103,7 +103,7 @@ def test_sync_moves_a_due_backlog_card(configured, monkeypatch, capsys):
     assert "Would move" in dry
 
     assert execute(["--file", str(configured), "--sync"]) == 0
-    assert fake.relabeled == [("1", ("2026-10-10",))]
+    assert fake.relabeled == []
     assert fake.moved == [("1", "Today")]
 
 

@@ -39,7 +39,7 @@ def test_preview_explains_what_is_missing_and_what_will_be_saved():
     assert "title" in missing
     ready = preview_message(ComposerState(title="Laundry", when_text="tomorrow"), today=TODAY)
     assert "Backlog" in ready
-    assert "2026-10-11" in ready
+    assert "11 Oct 2026 at 11:59pm" in ready
     assert "Does not repeat" in ready
 
 

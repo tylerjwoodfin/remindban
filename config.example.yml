@@ -14,7 +14,7 @@ vikunja:
   api_token: ""
 
 # Buckets are fixed in v1: Backlog, Today, In Progress, and Done.
-# Today is derived from date labels. The catalog type can grow later;
+# Today is derived from the due date. The catalog type can grow later;
 # setting configurable to true is rejected until then.
 buckets:
   configurable: false
